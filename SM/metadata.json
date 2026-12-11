@@ -1,0 +1,6 @@
+{
+  "name": "MailCraft SMTP",
+  "description": "High-throughput SMTP mass email dispatcher with plain/HTML multipart support, recipient personalization, and resilient pause/resume delivery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
