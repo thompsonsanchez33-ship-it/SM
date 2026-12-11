@@ -98,28 +98,58 @@ export function SmtpPanel({
   const handleVerify = async () => {
     setVerifying(true);
     setVerifyResult(null);
+
+    const attemptVerify = async () => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 25000);
+      try {
+        const res = await fetch('/api/smtp/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          signal: controller.signal,
+          body: JSON.stringify({ smtp: activeProfile, boost }),
+        });
+        const data = (await res.json()) as { ok: boolean; message?: string; error?: string };
+        return { res, data };
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
+
     try {
-      const res = await fetch('/api/smtp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ smtp: activeProfile, boost }),
-      });
-      const data = (await res.json()) as { ok: boolean; message?: string; error?: string };
-      if (res.ok && data.ok) {
+      let outcome: { res: Response; data: { ok: boolean; message?: string; error?: string } };
+      try {
+        outcome = await attemptVerify();
+      } catch (firstErr) {
+        // Retry once if a transient network/proxy hiccup interrupted the initial fetch
+        const isAbort = firstErr instanceof DOMException && firstErr.name === 'AbortError';
+        if (isAbort) {
+          throw new Error('Verification timed out after 25 seconds. Check SMTP host, port, and encryption mode.');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        outcome = await attemptVerify();
+      }
+
+      if (outcome.res.ok && outcome.data.ok) {
         setVerifyResult({
           ok: true,
-          message: data.message || 'SMTP connection verified and ready.',
+          message: outcome.data.message || 'SMTP connection verified and ready.',
         });
       } else {
         setVerifyResult({
           ok: false,
-          message: data.error || 'Failed to verify SMTP connection.',
+          message: outcome.data.error || 'Failed to verify SMTP connection.',
         });
       }
     } catch (err) {
+      const msg =
+        err instanceof Error && err.message !== 'Failed to fetch'
+          ? err.message
+          : 'Unable to reach the app server (/api/smtp/verify). Ensure the server is running and try again.';
       setVerifyResult({
         ok: false,
-        message: err instanceof Error ? err.message : 'Network error reaching verification endpoint.',
+        message: msg,
       });
     } finally {
       setVerifying(false);

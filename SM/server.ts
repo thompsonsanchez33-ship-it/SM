@@ -187,7 +187,46 @@ function getOrCreateTransporter(
   };
 
   const transporter = nodemailer.createTransport(poolOptions);
+  transporter.on('error', (err) => {
+    console.error('SMTP pooled transport error:', err instanceof Error ? err.message : err);
+    transportCache.delete(key);
+  });
   transportCache.set(key, { transporter, lastUsed: Date.now() });
+  return transporter;
+}
+
+function createVerificationTransporter(smtp: SmtpConfig): Transporter {
+  const port = Number(smtp.port);
+  const { secure, requireTLS, ignoreTLS } = resolveSecureFlags(port, smtp.security);
+
+  const transporter = nodemailer.createTransport({
+    pool: false,
+    host: smtp.host.trim(),
+    port,
+    secure,
+    requireTLS,
+    ignoreTLS,
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 20000,
+    tls: {
+      rejectUnauthorized: smtp.rejectUnauthorized !== false,
+      minVersion: 'TLSv1.2',
+    },
+    ...(smtp.user || smtp.pass
+      ? {
+          auth: {
+            user: smtp.user,
+            pass: smtp.pass,
+          },
+        }
+      : {}),
+  });
+
+  transporter.on('error', (err) => {
+    console.error('SMTP verification transport error:', err instanceof Error ? err.message : err);
+  });
+
   return transporter;
 }
 
@@ -412,39 +451,39 @@ async function startServer() {
   });
 
   app.post('/api/smtp/verify', async (req, res) => {
+    let transporter: Transporter | null = null;
     try {
-      const { smtp, boost } = req.body as { smtp: SmtpConfig; boost?: BoostConfig };
+      const { smtp } = req.body as { smtp: SmtpConfig; boost?: BoostConfig };
       const validationError = validateSmtpConfig(smtp);
       if (validationError) {
         res.status(400).json({ ok: false, error: validationError });
         return;
       }
 
-      const defaultBoost: BoostConfig = {
-        poolEnabled: true,
-        maxConnections: 5,
-        concurrency: 3,
-        delayMs: 0,
-        maxRetries: 2,
-        batchSize: 10,
-        autoGeneratePlainFallback: true,
-        includeUnsubscribeHeader: false,
-        unsubscribeUrlOrEmail: '',
-        ...boost,
-      };
-
-      const transporter = getOrCreateTransporter(smtp, defaultBoost);
+      transporter = createVerificationTransporter(smtp);
       await transporter.verify();
 
-      res.json({
-        ok: true,
-        message: `Connected and authenticated with ${smtp.host}:${smtp.port}`,
-      });
+      if (!res.headersSent) {
+        res.json({
+          ok: true,
+          message: `Connected and authenticated with ${smtp.host}:${smtp.port}`,
+        });
+      }
     } catch (err) {
-      res.status(400).json({
-        ok: false,
-        error: formatSmtpError(err),
-      });
+      if (!res.headersSent) {
+        res.status(400).json({
+          ok: false,
+          error: formatSmtpError(err),
+        });
+      }
+    } finally {
+      if (transporter) {
+        try {
+          transporter.close();
+        } catch {
+          // Ignore close errors
+        }
+      }
     }
   });
 
